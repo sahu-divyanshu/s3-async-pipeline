@@ -1,0 +1,81 @@
+version: "3.9"
+
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: s3pipeline_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       pipeline_db
+      POSTGRES_USER:     pipeline_user
+      POSTGRES_PASSWORD: pipeline_pass
+    ports:
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pipeline_user -d pipeline_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: s3pipeline_valkey
+    restart: unless-stopped
+    ports:
+      - "6380:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    container_name: s3pipeline_minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER:     minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: s3pipeline_minio_init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+        echo '>>> Configuring MinIO alias...';
+        mc alias set local http://minio:9000 minioadmin minioadmin;
+
+        echo '>>> Creating bucket user-uploads...';
+        mc mb --ignore-existing local/user-uploads;
+
+        echo '>>> Setting bucket to public (download)...';
+        mc anonymous set download local/user-uploads;
+
+        echo '>>> Applying CORS policy (allow PUT from any origin)...';
+        printf '{\"CORSRules\":[{\"AllowedHeaders\":[\"*\"],\"AllowedMethods\":[\"PUT\",\"GET\",\"HEAD\"],\"AllowedOrigins\":[\"*\"],\"ExposeHeaders\":[\"ETag\"]}]}' > /tmp/cors.json;
+        mc cors set /tmp/cors.json local/user-uploads;
+
+        echo '>>> MinIO initialisation complete.';
+      "
+    restart: "no"
+
+volumes:
+  postgres_data:
+  minio_data:
